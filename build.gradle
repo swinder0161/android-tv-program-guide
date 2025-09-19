@@ -1,5 +1,38 @@
-// Top-level build file where you can add configuration options common to all sub-projects/modules.
 plugins {
-id 'com.android.application' version '8.1.2' apply false
-    id 'com.android.library' version '8.1.2' apply false
+    alias(libs.plugins.android.library)
+}
+
+android {
+    namespace 'com.egeniq.androidtvprogramguide'
+    compileSdk 35
+
+    defaultConfig {
+        minSdk 26
+
+        consumerProguardFiles "consumer-rules.pro"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    buildFeatures {
+        viewBinding true
+    }
+}
+
+dependencies {
+    implementation libs.appcompat
+    implementation libs.androidx.leanback
+    implementation libs.constraintlayout
+    implementation libs.glide
+    annotationProcessor libs.compiler
+    api libs.threetenabp
 }
