@@ -55,21 +55,28 @@ public class ProgramGuideManager<T> {
     private long endUtcMillis = 0;
     private long fromUtcMillis = 0;
     private long toUtcMillis = 0;
+    private LocalDate selectedDate;
+    private ZoneId timeZone;
     public final List<Listener> listeners = new ArrayList<>();
     public final List<ProgramGuideChannel> channels = new ArrayList<>();
     public int getChannelCount() {
         return channels.size();
     }
     private final Map<String, List<ProgramGuideSchedule<T>>> channelEntriesMap = new LinkedHashMap<>();
-    public void addChannelEntries(String chid, List<ProgramGuideSchedule<T>> programs) {
-        channelEntriesMap.put(chid, programs);
+    /*public void addChannelEntries(String channelId, List<ProgramGuideSchedule<T>> programs) {
+        channelEntriesMap.put(channelId, programs);
     }
-    public List<ProgramGuideSchedule<T>> getChannelEntries(String chid) {
-        return channelEntriesMap.get(chid);
-    }
+    public List<ProgramGuideSchedule<T>> getChannelEntries(String channelId) {
+        return channelEntriesMap.get(channelId);
+    }*/
     private int ROLLING_WINDOW_HOURS = 0;
     public void setROLLING_WINDOW_HOURS(int hours) {
         ROLLING_WINDOW_HOURS = hours;
+    }
+
+    private final ProgramGuideHolder<T> mProgramGuideHolder;
+    public ProgramGuideManager(ProgramGuideHolder<T> programGuideHolder) {
+        mProgramGuideHolder = programGuideHolder;
     }
 
     /** Returns the start time of currently managed time range, in UTC millisecond.  */
@@ -93,155 +100,130 @@ public class ProgramGuideManager<T> {
         setTimeRange(_startUtcMillis, _endUtcMillis);
     }
 
-    private void updateChannelsTimeRange(LocalDate selectedDate, ZoneId timeZone) {
+    private void updateTimeRange() {
         final long viewPortWidth = toUtcMillis - fromUtcMillis;
-        Long newStartMillis = null;
-        Long newEndMillis = null;
-        for (ProgramGuideChannel channel:channels) {
-            final String channelId = channel.getId();
-            final List<ProgramGuideSchedule<T>> entries = channelEntriesMap.get(channelId);
-            final int size = entries != null ? entries.size() : 0;
-            if (size == 0) {
-                continue;
-            }
-            final ProgramGuideSchedule<T> lastEntry = entries.get(size-1);
-            final ProgramGuideSchedule<T> firstEntry = entries.get(0);
-            if (newStartMillis == null || newEndMillis == null) {
-                newStartMillis = firstEntry.startsAtMillis;
-                newEndMillis = lastEntry.endsAtMillis;
-            }
-            if (newStartMillis > firstEntry.startsAtMillis && firstEntry.startsAtMillis > 0L) {
-                newStartMillis = firstEntry.startsAtMillis;
-            }
-            if (newEndMillis < lastEntry.endsAtMillis && lastEntry.endsAtMillis != Long.MAX_VALUE) {
-                newEndMillis = lastEntry.endsAtMillis;
-            }
-        }
+        startUtcMillis = fromUtcMillis;
+        endUtcMillis = toUtcMillis;
+        setTimeRange(startUtcMillis, startUtcMillis + viewPortWidth);
+    }
 
-        startUtcMillis = newStartMillis != null ? newStartMillis : fromUtcMillis;
-        endUtcMillis = newEndMillis != null ? newEndMillis : toUtcMillis;
-        if (endUtcMillis > startUtcMillis) {
-            for (ProgramGuideChannel channel:channels) {
-                final String channelId = channel.getId();
-                List<ProgramGuideSchedule<T>> entries = channelEntriesMap.get(channelId);
-                if (null == entries) entries = new ArrayList<>();
-                if (entries.isEmpty()) {
-                    entries.add(ProgramGuideSchedule.createGap(channel.getId(), startUtcMillis, endUtcMillis));
-                } else {
-                    // Cut off items which don't belong in the desired timeframe
-                    ZonedDateTime timelineStartsAt, timelineEndsAt;
-                    if(ROLLING_WINDOW_HOURS <= 0) {
-                        timelineStartsAt = selectedDate.atStartOfDay(timeZone).withHour(DAY_STARTS_AT_HOUR);
-                        timelineEndsAt = timelineStartsAt.plusDays(1L).withHour(DAY_ENDS_NEXT_DAY_AT_HOUR);
+    private void updateChannelsTimeRange(String channelId) {
+        List<ProgramGuideSchedule<T>> entries = getChannelEntries(channelId, false);
+        if (null == entries) entries = new ArrayList<>();
+        if (entries.isEmpty()) {
+            entries.add(ProgramGuideSchedule.createGap(channelId, startUtcMillis, endUtcMillis));
+        } else {
+            // Cut off items which don't belong in the desired timeframe
+            ZonedDateTime timelineStartsAt, timelineEndsAt;
+            if(ROLLING_WINDOW_HOURS <= 0) {
+                timelineStartsAt = selectedDate.atStartOfDay(timeZone).withHour(DAY_STARTS_AT_HOUR);
+                timelineEndsAt = timelineStartsAt.plusDays(1L).withHour(DAY_ENDS_NEXT_DAY_AT_HOUR);
+            } else {
+                timelineStartsAt = ZonedDateTime.now(timeZone).with(ChronoField.INSTANT_SECONDS, (ProgramGuideUtil.floorTime(System.currentTimeMillis() - ENTRY_MIN_DURATION,
+                        TimeUnit.MINUTES.toMillis(30))) / 1000);
+                timelineEndsAt =
+                        timelineStartsAt.plusHours(ROLLING_WINDOW_HOURS);
+            }
+
+            final long timelineStartsAtMillis = timelineStartsAt.toEpochSecond() * (long)1000;
+            final long timelineEndsAtMillis = timelineEndsAt.toEpochSecond() * (long)1000;
+
+            final ListIterator<ProgramGuideSchedule<T>> timelineIterator = entries.listIterator();
+            while (timelineIterator.hasNext()) {
+                final ProgramGuideSchedule<T> current = timelineIterator.next();
+                if (current.endsAtMillis < timelineStartsAtMillis || current.startsAtMillis > timelineEndsAtMillis) {
+                    // Is before start or after end
+                    timelineIterator.remove();
+                } else if (current.startsAtMillis < timelineStartsAtMillis && current.endsAtMillis < timelineEndsAtMillis) {
+                    // Sticks out both sides
+                    timelineIterator.set(
+                            current.copy(null, null, timelineStartsAtMillis, timelineEndsAtMillis,
+                                    null, null, null, null));
+                } else if (current.startsAtMillis < timelineStartsAtMillis) {
+                    // Sticks out left
+                    timelineIterator.set(current.copy(null, null, timelineStartsAtMillis, null,
+                            null, null, null, null));
+                } else if (current.endsAtMillis > timelineEndsAtMillis) {
+                    // Sticks out right
+                    timelineIterator.set(current.copy(null, null, null, timelineEndsAtMillis,
+                            null, null, null, null));
+                }
+            }
+
+            if (startUtcMillis < timelineStartsAtMillis) {
+                startUtcMillis = timelineStartsAtMillis;
+            }
+            if (endUtcMillis > timelineEndsAtMillis) {
+                endUtcMillis = timelineEndsAtMillis;
+            }
+
+            // Pad the items on the right
+            final ProgramGuideSchedule<T> lastEntry = entries.isEmpty() ? null : entries.get(entries.size()-1);
+            if (lastEntry == null || endUtcMillis > lastEntry.endsAtMillis) {
+                // We need to add a gap item to fill the place
+                entries.add(ProgramGuideSchedule.createGap(channelId,
+                        lastEntry != null ? lastEntry.endsAtMillis : startUtcMillis, endUtcMillis));
+            } else if (lastEntry.endsAtMillis == java.lang.Long.MAX_VALUE) {
+                entries.remove(entries.size() - 1);
+                entries.add(ProgramGuideSchedule.createGap(channelId, lastEntry.startsAtMillis, endUtcMillis));
+            }
+            // Pad the items on the left
+            final ProgramGuideSchedule<T> firstEntry = entries.isEmpty() ? null : entries.get(0);
+            if (firstEntry == null || startUtcMillis < firstEntry.startsAtMillis) {
+                // We need to add a gap item to fill the place
+                entries.add(0, ProgramGuideSchedule.createGap(channelId,
+                        startUtcMillis, firstEntry != null ? firstEntry.startsAtMillis : endUtcMillis));
+            } else if (firstEntry.startsAtMillis <= 0) {
+                entries.remove(0);
+                entries.add(0, ProgramGuideSchedule.createGap(channelId, startUtcMillis, firstEntry.endsAtMillis));
+            }
+            // Entries in the API not always follow each other. There are empty places which have not been accounted for, which offsets our calculations
+            // At this place, we adjust the ending times to be that of the next item. If the difference here is too big, we will insert a gap manually.
+            // The originalTimes property can be used to retrieve the original starting and ending times.
+            final ListIterator<ProgramGuideSchedule<T>> listIterator = entries.listIterator();
+            while(listIterator.hasNext()) {
+                final ProgramGuideSchedule<T> current = listIterator.next();
+                if (listIterator.hasNext()) {
+                    final ProgramGuideSchedule<T> next = entries.get(listIterator.nextIndex());
+                    final long timeDifference = next.startsAtMillis - current.endsAtMillis;
+                    if (timeDifference < MAX_UNACCOUNTED_TIME_BEFORE_GAP) {
+                        listIterator.set(current.copy(null, null, null, next.startsAtMillis,
+                                null, null, null, null));
                     } else {
-                        timelineStartsAt = ZonedDateTime.now(timeZone).with(ChronoField.INSTANT_SECONDS, (ProgramGuideUtil.floorTime(System.currentTimeMillis() - ENTRY_MIN_DURATION,
-                                TimeUnit.MINUTES.toMillis(30))) / 1000);
-                        timelineEndsAt =
-                                timelineStartsAt.plusHours(ROLLING_WINDOW_HOURS);
-                    }
-
-                    final long timelineStartsAtMillis = timelineStartsAt.toEpochSecond() * (long)1000;
-                    final long timelineEndsAtMillis = timelineEndsAt.toEpochSecond() * (long)1000;
-
-                    final ListIterator<ProgramGuideSchedule<T>> timelineIterator = entries.listIterator();
-                    while (timelineIterator.hasNext()) {
-                        final ProgramGuideSchedule<T> current = timelineIterator.next();
-                        if (current.endsAtMillis < timelineStartsAtMillis || current.startsAtMillis > timelineEndsAtMillis) {
-                            // Is before start or after end
-                            timelineIterator.remove();
-                        } else if (current.startsAtMillis < timelineStartsAtMillis && current.endsAtMillis < timelineEndsAtMillis) {
-                            // Sticks out both sides
-                            timelineIterator.set(
-                                    current.copy(null, null, timelineStartsAtMillis, timelineEndsAtMillis,
-                                            null, null, null, null));
-                        } else if (current.startsAtMillis < timelineStartsAtMillis) {
-                            // Sticks out left
-                            timelineIterator.set(current.copy(null, null, timelineStartsAtMillis, null,
-                                    null, null, null, null));
-                        } else if (current.endsAtMillis > timelineEndsAtMillis) {
-                            // Sticks out right
-                            timelineIterator.set(current.copy(null, null, null, timelineEndsAtMillis,
-                                    null, null, null, null));
-                        }
-                    }
-
-                    if (startUtcMillis < timelineStartsAtMillis) {
-                        startUtcMillis = timelineStartsAtMillis;
-                    }
-                    if (endUtcMillis > timelineEndsAtMillis) {
-                        endUtcMillis = timelineEndsAtMillis;
-                    }
-
-                    // Pad the items on the right
-                    final ProgramGuideSchedule<T> lastEntry = entries.isEmpty() ? null : entries.get(entries.size()-1);
-                    if (lastEntry == null || endUtcMillis > lastEntry.endsAtMillis) {
-                        // We need to add a gap item to fill the place
-                        entries.add(ProgramGuideSchedule.createGap(channel.getId(),
-                                lastEntry != null ? lastEntry.endsAtMillis : startUtcMillis, endUtcMillis));
-                    } else if (lastEntry.endsAtMillis == java.lang.Long.MAX_VALUE) {
-                        entries.remove(entries.size() - 1);
-                        entries.add(ProgramGuideSchedule.createGap(channel.getId(), lastEntry.startsAtMillis, endUtcMillis));
-                    }
-                    // Pad the items on the left
-                    final ProgramGuideSchedule<T> firstEntry = entries.isEmpty() ? null : entries.get(0);
-                    if (firstEntry == null || startUtcMillis < firstEntry.startsAtMillis) {
-                        // We need to add a gap item to fill the place
-                        entries.add(0, ProgramGuideSchedule.createGap(channel.getId(),
-                                startUtcMillis, firstEntry != null ? firstEntry.startsAtMillis : endUtcMillis));
-                    } else if (firstEntry.startsAtMillis <= 0) {
-                        entries.remove(0);
-                        entries.add(0, ProgramGuideSchedule.createGap(channel.getId(), startUtcMillis, firstEntry.endsAtMillis));
-                    }
-                    // Entries in the API not always follow each other. There are empty places which have not been accounted for, which offsets our calculations
-                    // At this place, we adjust the ending times to be that of the next item. If the difference here is too big, we will insert a gap manually.
-                    // The originalTimes property can be used to retrieve the original starting and ending times.
-                    final ListIterator<ProgramGuideSchedule<T>> listIterator = entries.listIterator();
-                    while(listIterator.hasNext()) {
-                        final ProgramGuideSchedule<T> current = listIterator.next();
-                        if (listIterator.hasNext()) {
-                            final ProgramGuideSchedule<T> next = entries.get(listIterator.nextIndex());
-                            final long timeDifference = next.startsAtMillis - current.endsAtMillis;
-                            if (timeDifference < MAX_UNACCOUNTED_TIME_BEFORE_GAP) {
-                                listIterator.set(current.copy(null, null, null, next.startsAtMillis,
-                                        null, null, null, null));
-                            } else {
-                                listIterator.add(ProgramGuideSchedule.createGap(channel.getId(), current.endsAtMillis, next.startsAtMillis));
-                            }
-                        }
-                    }
-                    // Iterate the list again, this time to find a very short schedule. The schedules should be shifted to account for this.
-                    final ListIterator<ProgramGuideSchedule<T>> shortIterator = entries.listIterator();
-                    long millisToAddToNextStart = 0L;
-                    while (shortIterator.hasNext()) {
-                        final ProgramGuideSchedule<T> current = shortIterator.next();
-                        final long currentDuration = current.endsAtMillis - (current.startsAtMillis + millisToAddToNextStart);
-                        final boolean hasNext = shortIterator.hasNext();
-                        if (!hasNext && (millisToAddToNextStart > 0 || currentDuration < ENTRY_MIN_DURATION)) {
-                            Log.i(TAG, "The last schedule (" + current.program + ") has been extended because it was too short.");
-                            final ProgramGuideSchedule<T> replacingSchedule = current.copy(null, null, current.startsAtMillis + millisToAddToNextStart,
-                                    Math.max(current.startsAtMillis + ENTRY_MIN_DURATION, current.endsAtMillis),
-                                    null, null, null, null);
-                            shortIterator.set(replacingSchedule);
-                        } else if (currentDuration < ENTRY_MIN_DURATION) {
-                            Log.i(TAG, "The schedule (" + current.program + ") has been extended because it was too short.");
-                            final ProgramGuideSchedule<T> replacingSchedule = current.copy(null, null, current.startsAtMillis + millisToAddToNextStart,
-                                    current.startsAtMillis + millisToAddToNextStart + ENTRY_MIN_DURATION,
-                                    null, null, null, null);
-                            shortIterator.set(replacingSchedule);
-                            millisToAddToNextStart = replacingSchedule.endsAtMillis - current.endsAtMillis;
-                        } else if (millisToAddToNextStart > 0) {
-                            Log.i(TAG, "The schedule (" + current.program + ") has been shortened because the previous schedule had to be extended.");
-                            final ProgramGuideSchedule<T> replacingSchedule = current.copy(null, null, current.startsAtMillis + millisToAddToNextStart,
-                                    null, null, null, null, null);
-                            shortIterator.set(replacingSchedule);
-                            millisToAddToNextStart = 0;
-                        }
+                        listIterator.add(ProgramGuideSchedule.createGap(channelId, current.endsAtMillis, next.startsAtMillis));
                     }
                 }
-                channelEntriesMap.put(channelId, entries);
+            }
+            // Iterate the list again, this time to find a very short schedule. The schedules should be shifted to account for this.
+            final ListIterator<ProgramGuideSchedule<T>> shortIterator = entries.listIterator();
+            long millisToAddToNextStart = 0L;
+            while (shortIterator.hasNext()) {
+                final ProgramGuideSchedule<T> current = shortIterator.next();
+                final long currentDuration = current.endsAtMillis - (current.startsAtMillis + millisToAddToNextStart);
+                final boolean hasNext = shortIterator.hasNext();
+                if (!hasNext && (millisToAddToNextStart > 0 || currentDuration < ENTRY_MIN_DURATION)) {
+                    Log.i(TAG, "The last schedule (" + current.program + ") has been extended because it was too short.");
+                    final ProgramGuideSchedule<T> replacingSchedule = current.copy(null, null, current.startsAtMillis + millisToAddToNextStart,
+                            Math.max(current.startsAtMillis + ENTRY_MIN_DURATION, current.endsAtMillis),
+                            null, null, null, null);
+                    shortIterator.set(replacingSchedule);
+                } else if (currentDuration < ENTRY_MIN_DURATION) {
+                    Log.i(TAG, "The schedule (" + current.program + ") has been extended because it was too short.");
+                    final ProgramGuideSchedule<T> replacingSchedule = current.copy(null, null, current.startsAtMillis + millisToAddToNextStart,
+                            current.startsAtMillis + millisToAddToNextStart + ENTRY_MIN_DURATION,
+                            null, null, null, null);
+                    shortIterator.set(replacingSchedule);
+                    millisToAddToNextStart = replacingSchedule.endsAtMillis - current.endsAtMillis;
+                } else if (millisToAddToNextStart > 0) {
+                    Log.i(TAG, "The schedule (" + current.program + ") has been shortened because the previous schedule had to be extended.");
+                    final ProgramGuideSchedule<T> replacingSchedule = current.copy(null, null, current.startsAtMillis + millisToAddToNextStart,
+                            null, null, null, null, null);
+                    shortIterator.set(replacingSchedule);
+                    millisToAddToNextStart = 0;
+                }
             }
         }
-        setTimeRange(startUtcMillis, startUtcMillis + viewPortWidth);
+        channelEntriesMap.put(channelId, entries);
     }
 
     /**
@@ -294,19 +276,32 @@ public class ProgramGuideManager<T> {
         }
     }
 
+    private List<ProgramGuideSchedule<T>> getChannelEntries(String channelId) {
+        return getChannelEntries(channelId, true);
+    }
+    private List<ProgramGuideSchedule<T>> getChannelEntries(String channelId, boolean update) {
+        List<ProgramGuideSchedule<T>> list = channelEntriesMap.get(channelId);
+        if (null == list) {
+            channelEntriesMap.put(channelId, mProgramGuideHolder.getScheduleForChannelId(channelId));
+            if (update) updateChannelsTimeRange(channelId);
+        }
+
+        return channelEntriesMap.get(channelId);
+    }
+
     /**
      * Returns an entry as [ProgramGuideSchedule] for a given `channelId` and `index` of
      * entries within the currently managed time range. Returned [ProgramGuideSchedule] can be a dummy one
      * (e.g., whose channelId is INVALID_ID), when it corresponds to a gap between programs.
      */
     public ProgramGuideSchedule<T> getScheduleForChannelIdAndIndex(String channelId, int index) {
-        List<ProgramGuideSchedule<T>> list = channelEntriesMap.get(channelId);
+        List<ProgramGuideSchedule<T>> list = getChannelEntries(channelId);
         return list == null ? null : list.get(index);
     }
 
     /** Returns the program index of the program at `time` or -1 if not found.  */
     public int getProgramIndexAtTime(String channelId, long time) {
-        List<ProgramGuideSchedule<T>> list = channelEntriesMap.get(channelId);
+        List<ProgramGuideSchedule<T>> list = getChannelEntries(channelId);
         if (list != null) {
             for (ProgramGuideSchedule<T> entry : list) {
                 if (entry.startsAtMillis <= time && time < entry.endsAtMillis) {
@@ -322,7 +317,7 @@ public class ProgramGuideManager<T> {
      * given `channelId`.
      */
     public int getSchedulesCount(String channelId) {
-        final List<ProgramGuideSchedule<T>> list = this.channelEntriesMap.get(channelId);
+        final List<ProgramGuideSchedule<T>> list = getChannelEntries(channelId);
         return list != null ? list.size() : 0;
     }
 
@@ -355,7 +350,7 @@ public class ProgramGuideManager<T> {
         ProgramGuideSchedule<T> bestMatch = null;
         final String channelId = specificChannelId != null ? specificChannelId : firstChannel.getId();
 
-        for (ProgramGuideSchedule<T> schedule : channelEntriesMap.get(channelId)) {
+        for (ProgramGuideSchedule<T> schedule : getChannelEntries(channelId)) {
             if (schedule.startsAtMillis < now) {
                 bestMatch = schedule;
                 if (schedule.endsAtMillis > now) {
@@ -378,7 +373,7 @@ public class ProgramGuideManager<T> {
     @MainThread
     public void setData(List<ProgramGuideChannel> newChannels,
                         Map<String, List<ProgramGuideSchedule<T>>> newChannelEntries,
-                        LocalDate selectedDate, ZoneId timeZone) {
+                        LocalDate _selectedDate, ZoneId _timeZone) {
         if(newChannels != null) {
             channels.clear();
             channels.addAll(newChannels);
@@ -387,7 +382,9 @@ public class ProgramGuideManager<T> {
             channelEntriesMap.clear();
             channelEntriesMap.putAll(newChannelEntries);
         }
-        updateChannelsTimeRange(selectedDate, timeZone);
+        selectedDate = _selectedDate;
+        timeZone = _timeZone;
+        updateTimeRange();
         Utils.runOnMainThread(this::notifySchedulesUpdated);
     }
 

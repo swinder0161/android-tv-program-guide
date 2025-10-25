@@ -171,7 +171,7 @@ public abstract class ProgramGuideFragment<T> extends Fragment implements Progra
     }
 
     private long timelineStartMillis = 0L;
-    private final ProgramGuideManager<T> mProgramGuideManager = new ProgramGuideManager<>();
+    private final ProgramGuideManager<T> mProgramGuideManager = new ProgramGuideManager<>(this);
     @Override
     public ProgramGuideManager<T> getProgramGuideManager() { return mProgramGuideManager;}
     private int gridWidth = 0;

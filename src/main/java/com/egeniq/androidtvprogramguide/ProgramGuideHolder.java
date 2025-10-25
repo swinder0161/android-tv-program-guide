@@ -18,6 +18,8 @@ package com.egeniq.androidtvprogramguide;
 
 import com.egeniq.androidtvprogramguide.entity.ProgramGuideSchedule;
 
+import java.util.List;
+
 public interface ProgramGuideHolder<T> {
     ProgramGuideGridView<T> getProgramGuideGrid();
     ProgramGuideManager<T> getProgramGuideManager();
@@ -25,4 +27,5 @@ public interface ProgramGuideHolder<T> {
     void onScheduleClickedInternal(ProgramGuideSchedule<T> schedule);
     boolean getDISPLAY_SHOW_PROGRESS();
     void setROLLING_WINDOW_HOURS(int hours);
+    List<ProgramGuideSchedule<T>> getScheduleForChannelId(String channelId);
 }
